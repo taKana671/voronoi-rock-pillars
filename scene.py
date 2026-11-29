@@ -14,6 +14,7 @@ from panda3d.core import SamplerState, TransformState
 from panda3d.core import GeoMipTerrain
 from panda3d.core import Shader, ShaderBuffer, GeomEnums
 from panda3d.core import OmniBoundingVolume, Quat
+from panda3d.core import AmbientLight, DirectionalLight
 
 from texture_generator.heightmap_generator import RoundedVoronoiRockPillarsHeightmap
 from shapes import RandomPolygonalPrism, Sphere
@@ -35,15 +36,15 @@ class ImageAssets(StrEnum):
 
 class BottomIslandTextures(ImageAssets):
 
-    # TEX_GROUND = 'ground_01.jpg'
-    # TEX_ROCK1 = 'tex_rock.png'
-    # TEX_ROCK2 = "tex_cracked.png"
-    # TEX_ROCK3 = "tex_moss.png"
-
     TEX_GROUND = 'grass_01.jpg'
-    TEX_ROCK1 = 'rock_02_512.jpg'
-    TEX_ROCK2 = "matched_texture_hsv_robust_20261105131229.png"
-    TEX_ROCK3 = "matched_texture_lab_20261105130815.jpg"
+    TEX_ROCK1 = 'tex_stone.png'
+    TEX_ROCK2 = "tex_cracked.png"
+    TEX_ROCK3 = "tex_rock.png"
+
+    # TEX_GROUND = 'grass_01.jpg'
+    # TEX_ROCK1 = 'rock_02_512.jpg'
+    # TEX_ROCK2 = "matched_texture_hsv_robust_20261105131229.png"
+    # TEX_ROCK3 = "matched_texture_lab_20261105130815.jpg"
 
 
 class Sky(NodePath):
@@ -237,6 +238,8 @@ class Building(Polygon2DMixin):
         self.wall_h = wall_h
         self.belt_h = belt_h
 
+        # self.floors = floors
+
     def calc_tex_scale(self, total_length, distance):
         """Calculate texture scale.
             Args:
@@ -268,7 +271,7 @@ class Building(Polygon2DMixin):
                 from_pos, to_pos, BitMask32.bit(1))).has_hit():
             return result.get_hit_pos()
 
-    def build(self, building_id, vertices, textures, offset):
+    def build(self, num, vertices, textures, offset):
         # Determine the value of segs_top_cap based on the vertex farthest from the center.
         _, max_distance = self.get_max_distance_from_center(vertices)
         segs_cap = 3 if max_distance <= 2 else int(max_distance / 2)
@@ -279,10 +282,14 @@ class Building(Polygon2DMixin):
         foundation_pos = Point3(*wall_creator.center) + offset
         hit_pos = self.get_terrain_z(foundation_pos.x, foundation_pos.y)
         foundation_pos.z = hit_pos.z - 10
-        self.create_foundation(building_id, foundation_pos, wall_creator, textures)
+        # self.create_foundation(num, foundation_pos, wall_creator, textures)
+        self.create_foundation(num, foundation_pos, wall_creator, textures)
 
         wall_pos = foundation_pos + Vec3(0, 0, self.foundation_h)
-        self.create_wall(building_id, wall_pos, wall_creator, belt_creator, textures)
+        self.create_wall(num, wall_pos, wall_creator, belt_creator, textures)
+
+        roof_pos = wall_pos  #  + Vec3(0, 0, 0.5)
+        self.create_roof(num, roof_pos, vertices, textures)
 
     def create_foundation(self, building_id, pos, wall_creator, textures):
         """Create building foundation.
@@ -303,7 +310,7 @@ class Building(Polygon2DMixin):
     def create_wall(self, building_id, pos, wall_creator, belt_creator, textures):
         """Create building wall.
         """
-        tex_belt = textures['belt']
+        # tex_belt = textures['belt']
         tex_walls = textures['walls']
 
         wall_creator.height = self.wall_h
@@ -318,40 +325,146 @@ class Building(Polygon2DMixin):
             self.assemble(wall, pos, f'wall{i}_{building_id}')
             pos.z += wall_creator.height
 
-            # Create belt between walls.
-            belt = belt_creator.create()
-            belt.set_texture(tex_belt)
-            self.assemble(belt, pos, f'belt{i}_{building_id}')
-            pos.z += belt_creator.height
+            # # Create belt between walls.
+            # belt = belt_creator.create()
+            # belt.set_texture(tex_belt)
+            # self.assemble(belt, pos, f'belt{i}_{building_id}')
+            # pos.z += belt_creator.height
+
+    def create_roof(self, building_id, pos, vertices, textures):
+        ratio = 1.1
+        tex = textures['belt']
+        stories = len(textures['walls'])
+        n = 5 if stories == 1 else 15
+
+        for i in range(n):
+            creator = RandomPolygonalPrism(list(vertices * ratio), height=1.0, segs_top_cap=5, segs_bottom_cap=5)
+            wall = creator.create()
+            su = self.calc_tex_scale(creator.edge_length, 20)
+            wall.set_tex_scale(TextureStage.get_default(), (su, 1))
+            wall.set_texture(tex)
+            self.assemble(wall, pos, f'roof{i}_{building_id}')
+            pos.z += creator.height
+            ratio -= 0.04
+
+    # def build(self, building_id, vertices, textures, offset):
+    #     # Determine the value of segs_top_cap based on the vertex farthest from the center.
+    #     _, max_distance = self.get_max_distance_from_center(vertices)
+    #     segs_cap = 3 if max_distance <= 2 else int(max_distance / 2)
+
+    #     wall_creator = RandomPolygonalPrism(list(vertices), segs_top_cap=0, segs_bottom_cap=0)
+    #     belt_creator = RandomPolygonalPrism(list(vertices * 1.02), height=self.belt_h, segs_top_cap=segs_cap, segs_bottom_cap=segs_cap)
+
+    #     foundation_pos = Point3(*wall_creator.center) + offset
+    #     hit_pos = self.get_terrain_z(foundation_pos.x, foundation_pos.y)
+    #     foundation_pos.z = hit_pos.z - 10
+    #     self.create_foundation(building_id, foundation_pos, wall_creator, textures)
+
+    #     wall_pos = foundation_pos + Vec3(0, 0, self.foundation_h)
+    #     self.create_wall(building_id, wall_pos, wall_creator, belt_creator, textures)
+
+    # def create_foundation(self, building_id, pos, wall_creator, textures):
+    #     """Create building foundation.
+    #     """
+    #     # create_model.
+    #     wall_creator.height = self.foundation_h
+    #     model = wall_creator.create()
+
+    #     # set texture.
+    #     su = self.calc_tex_scale(wall_creator.edge_length, 25)
+    #     sv = self.calc_tex_scale(self.foundation_h, 25)
+    #     tex = textures['foundation']
+    #     model.set_tex_scale(TextureStage.get_default(), (su, sv))
+    #     model.set_texture(tex)
+
+    #     self.assemble(model, pos, name=f"foundtion_{building_id}")
+
+    # def create_wall(self, building_id, pos, wall_creator, belt_creator, textures):
+    #     """Create building wall.
+    #     """
+    #     tex_belt = textures['belt']
+    #     tex_walls = textures['walls']
+
+    #     wall_creator.height = self.wall_h
+    #     wall_creator.segs_a = int(self.wall_h / 2)
+
+    #     for i, tex_wall in enumerate(tex_walls):
+    #         # create wall.
+    #         wall = wall_creator.create()
+    #         su = self.calc_tex_scale(wall_creator.edge_length, 20)
+    #         wall.set_tex_scale(TextureStage.get_default(), (su, 1))
+    #         wall.set_texture(tex_wall)
+    #         self.assemble(wall, pos, f'wall{i}_{building_id}')
+    #         pos.z += wall_creator.height
+
+    #         # Create belt between walls.
+    #         belt = belt_creator.create()
+    #         belt.set_texture(tex_belt)
+    #         self.assemble(belt, pos, f'belt{i}_{building_id}')
+    #         pos.z += belt_creator.height
 
 
 class Buildings(ProcessHeightmapMixin, Building):
 
-    def __init__(self, parent, area_ratio=0.75, foundation_h=15, wall_h=10, belt_h=2):
+    def __init__(self, parent, area_ratio=0.7, foundation_h=15, wall_h=10, belt_h=2):
         super().__init__(parent, foundation_h, wall_h, belt_h)
         self.area_ratio = area_ratio
+        self.building_floors = [1, 2]
+        self.first_building_floors = None
         self.create_textures()
 
     def load_tex(self, file_name):
         return base.loader.load_texture(f'textures/{file_name}')
+
+    # def create_textures(self):
+    #     self.tex_building = {
+    #         # 'foundation': self.load_tex('brick_04.jpg'),
+    #         # 'belt': self.load_tex('concrete_09.jpg'),
+    #         'foundation': self.load_tex('brick_03_HSV_ROBUST_20261128120201.png'),
+    #         'belt': self.load_tex('brick_04_HSV_20261128105630.png'),
+    #         'walls': None
+    #     }
+
+    #     # brick_04_HSV_20261128105630.png
+
+    #     self.tex_walls = [
+    #         # self.load_tex('wall_window1.png'),  # most decorative
+    #         # self.load_tex('wall_window2.png'),  # a little decorative
+    #         # self.load_tex('wall_window3.png'),  # square
+    #         self.load_tex('brick_03_HSV_ROBUST_20261128115550.png'),  # most decorative
+    #         self.load_tex('brick_03_HSV_ROBUST_20261128115550.png'),  # a little decorative
+    #         self.load_tex('brick_03_HSV_ROBUST_20261128115550.png'),  # square
+    #     ]
 
     def create_textures(self):
         self.tex_building = {
             'foundation': self.load_tex('brick_04.jpg'),
             'belt': self.load_tex('concrete_09.jpg'),
             'walls': None
-        }
 
+        }
         self.tex_walls = [
             self.load_tex('wall_window1.png'),  # most decorative
-            self.load_tex('wall_window2.png'),  # a little decorative
+            # self.load_tex('wall_window2.png'),  # a little decorative
             self.load_tex('wall_window3.png'),  # square
         ]
 
     def create_building(self, num, img_size, sorted_pts, offset_pos):
-        stories = random.randint(1, 3)
-        self.tex_building['walls'] = self.tex_walls[:1] * stories if stories <= 2 \
-            else [self.tex_walls[1]] * (stories - 1) + [self.tex_walls[2]]
+        floors = random.choice(self.building_floors)
+        if num == 0:
+            self.first_building_floors = floors
+        elif num == 1:
+            floors = len(self.building_floors) + 1 - self.first_building_floors
+
+        print(num, floors)
+        self.tex_building['walls'] = self.tex_walls[:1] * floors if floors == 1 \
+            else [self.tex_walls[1]] * floors
+
+        # !!!! buildingの継承はやめて、Buildingのインスタンスを作る。
+        # floorsと、numは、Buildingの__init__に渡す。
+        # buildメソッドには、vertices, offsetに加え、wall, roof, wallsそれぞれのtextureを渡す
+        # （Buildingクラス内で、textureを選ぶのはやめる）
+        
 
         scaled_pts = sorted_pts * img_size * self.area_ratio
         self.build(num, scaled_pts, self.tex_building, offset_pos)
@@ -383,22 +496,24 @@ class Buildings(ProcessHeightmapMixin, Building):
             offset_pos = Point3(world_cx, world_cy, 0)
 
             # Generate vertex coordinates of a rounded-corner Voronoi cell.
-            for i, pts in enumerate(RoundedVoronoiGenerator(
-                    pts=sites, bnd=region, segment_length=0.0029)):
+            num = 0
+            for pts in RoundedVoronoiGenerator(
+                    pts=sites, bnd=region, segment_length=0.0029):
 
                 if len(pts) == 0:
                     continue
 
                 polygon = np.insert(pts, pts.shape[1], 0, axis=1)
                 sorted_pts = self.sort_counter_clockwise(polygon)
-                self.create_building(i, h, sorted_pts, offset_pos)
+                self.create_building(num, h, sorted_pts, offset_pos)
+                num += 1
 
         return non_builing_contours
 
 
 class Vegetation:
 
-    def __init__(self, parent, area_ratio=0.6, vegetation_threshold=0.5, num_samples=300): 
+    def __init__(self, parent, area_ratio=0.85, vegetation_threshold=0.5, num_samples=500):
         self.parent = parent
         self.area_ratio = area_ratio
         self.vegetation_threshold = vegetation_threshold
@@ -434,8 +549,13 @@ class Vegetation:
 
     def generate(self, heightmap_arr, contours_li):
         vegetation_map = self.create_vegetation_map(heightmap_arr, contours_li)
+
+        # ############################################################################
+        # 最大値と最小値を取って、その何割かで加減、上限を決め、vegetationのcoordsを抽出するようにできないか検討！
         # cv2.imwrite('vegetation_map2.png', vegetation_map*255)
-        coords = np.argwhere(vegetation_map >= self.vegetation_threshold)
+        # coords = np.argwhere(vegetation_map >= self.vegetation_threshold)
+        coords = np.argwhere((0.5 <= vegetation_map) & (vegetation_map <= 0.9))
+        # ############################################################################
 
         if len(coords) > 0:
             h, w = heightmap_arr.shape[:2]
@@ -565,6 +685,7 @@ class Scene(NodePath):
         # self.day_light = BasicDayLight()
         # self.sky = Sky()
         # self.sky.reparent_to(self)
+        self.setup_light()
 
         heightmap_path = 'terrain/8bit_SimplexNoiseBlending_20261123102857.png'
         texmap_path = 'terrain/8bit_rock_pillars_texmap_20261109094835.png'
@@ -601,3 +722,19 @@ class Scene(NodePath):
     # def update(self, task_time, shadow_target):
     #     self.water_surface.wave(task_time)
     #     self.day_light.update(shadow_target)
+
+    def setup_light(self):
+        ambient_light = NodePath(AmbientLight('ambient_light'))
+        ambient_light.reparent_to(base.render)
+        ambient_light.node().set_color(LColor(0.6, 0.6, 0.6, 1.0))
+        base.render.set_light(ambient_light)
+
+        directional_light = NodePath(DirectionalLight('directional_light'))
+        directional_light.node().get_lens().set_film_size(200, 200)
+        directional_light.node().get_lens().set_near_far(1, 100)
+        directional_light.node().set_color(LColor(1, 1, 1, 1))
+        directional_light.set_pos_hpr(Point3(0, 0, 300), Vec3(-30, -45, 0))
+        directional_light.node().show_frustum()
+        base.render.set_light(directional_light)
+        directional_light.node().set_shadow_caster(True)
+        base.render.set_shader_auto()
