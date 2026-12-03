@@ -61,10 +61,12 @@ class Sky(NodePath):
 
 class Terrain:
 
-    def __init__(self, parent, height=100):
+    def __init__(self, parent, size=257, grid=3, height=100):
         self.parent = parent
-        self.terrain_np = NodePath(PandaNode('terrain'))
         self.height = height
+        self.size = size
+        self.grid = grid
+        self.terrain_np = NodePath(PandaNode('terrain'))
 
     def generate_texture_from_img(self, img, component_type=Texture.T_unsigned_byte,
                                   format=Texture.F_rgb):
@@ -91,7 +93,7 @@ class Terrain:
 
         return tex
 
-    def create_heightmap_and_texmap(self, size, heightmap_path, texmap_path, debug):
+    def create_heightmap_and_texmap(self, heightmap_path, texmap_path, debug):
         heightmap_img = texmap_img = None
 
         if heightmap_path and texmap_path:
@@ -104,13 +106,17 @@ class Terrain:
         if heightmap_img is None or texmap_img is None:
             t = random.uniform(0, 1000)
 
-            maker = RoundedVoronoiRockPillarsHeightmap(grid=3, size=size, blur=None, tp=10, t=t, random_height=True)
+            maker = RoundedVoronoiRockPillarsHeightmap(
+                grid=self.grid, size=self.size, blur=None, tp=10, t=t, random_height=True)
+
             arr = maker.create_heightmap(bit=8)
             blender = SimplexNoiseBlending(debug=False, noise_scale=100, noise_intensity=100)
             arr = blender.blend(arr)
             heightmap_img = np.stack([arr] * 3, axis=-1)
 
-            maker = RoundedVoronoiRockPillarsHeightmap(grid=3, size=size, blur=None, tp=10, t=t, random_height=False)
+            maker = RoundedVoronoiRockPillarsHeightmap(
+                grid=self.grid, size=self.size, blur=None, tp=10, t=t, random_height=False)
+
             arr = maker.create_heightmap(bit=8)
             texmap_img = np.stack([arr] * 3, axis=-1)
 
@@ -120,9 +126,9 @@ class Terrain:
 
         return heightmap_img, texmap_img
 
-    def generate(self, heightmap_path=None, texmap_path=None, size=257, debug=False):
+    def generate(self, heightmap_path=None, texmap_path=None, debug=False):
         heightmap_img, texmap_img = self.create_heightmap_and_texmap(
-            size, heightmap_path, texmap_path, debug)
+            heightmap_path, texmap_path, debug)
 
         self.create_terrain(heightmap_img)
         self.setup_shader(texmap_img)
@@ -172,7 +178,7 @@ class Terrain:
         self.root.set_shader(shader)
 
         self.root.set_shader_input("height_scale", self.height)
-        self.root.set_shader_input("terrain_size", 256)
+        self.root.set_shader_input("terrain_size", self.heightmap_size.x)
         self.root.set_shader_input('tex_mask', texmap)
 
         for tex_name, tex in BottomIslandTextures.iter_load():
@@ -398,12 +404,11 @@ class Buildings(ProcessHeightmapMixin, Polygon2DMixin):
         # approx_contour = cv2.approxPolyDP(contour, epsilon, closed=True)
 
         for i, (center, vertices) in enumerate(self.generate_contour_vertices(img)):
-            # ###########################
+
             if i % 2 == 1:
-                # これだと規則正しくなりすぎ。buildingと同じ方法でばらけさせる？
                 non_builing_contours.append((center, vertices))
                 continue
-            # ###########################
+
             world_cx = center[0] - offset_cx
             world_cy = offset_cy - center[1]
 
@@ -432,11 +437,16 @@ class Buildings(ProcessHeightmapMixin, Polygon2DMixin):
 
 class Vegetation:
 
-    def __init__(self, parent, area_ratio=0.85, vegetation_threshold=0.5, num_samples=500):
+    def __init__(self, parent, area_ratio=0.85, lower_limit=0.2, upper_limit=0.95,
+                 density_thres=0.7, lower_dens=0.1, highter_dens=0.3, power=2):
         self.parent = parent
         self.area_ratio = area_ratio
-        self.vegetation_threshold = vegetation_threshold
-        self.num_samples = num_samples
+        self.lower_limit = lower_limit
+        self.upper_limit = upper_limit
+        self.density_thres = density_thres
+        self.lower_dens = lower_dens
+        self.highter_dens = highter_dens
+        self.power = power
 
     def create_vegetation_map(self, heightmap_arr, contours_li):
         """Create a vegetation map from hegitmap image.
@@ -468,34 +478,35 @@ class Vegetation:
 
     def generate(self, heightmap_arr, contours_li):
         vegetation_map = self.create_vegetation_map(heightmap_arr, contours_li)
-        import pdb; pdb.set_trace()
-        # print(vegetation_map.min(), vegetation_map.max())
-        # ############################################################################
-        # 最大値と最小値を取って、その何割かで加減、上限を決め、vegetationのcoordsを抽出するようにできないか検討！
-        # cv2.imwrite('vegetation_map2.png', vegetation_map*255)
-        # coords = np.argwhere(vegetation_map >= self.vegetation_threshold)
-        coords = np.argwhere((0.7 <= vegetation_map) & (vegetation_map <= 0.9))
-        # ############################################################################
 
-        if len(coords) > 0:
-            h, w = heightmap_arr.shape[:2]
-            offset_x = w / 2
-            offset_y = h / 2
+        if not (indices := np.argwhere(
+                (self.lower_limit < vegetation_map) & (vegetation_map < self.upper_limit))).size:
+            return
 
-            sample_size = min(len(coords), self.num_samples)
-            indices = np.random.choice(len(coords), size=sample_size, replace=False)
-            selected_coords = coords[indices]
-            mat_plants = []
+        values = vegetation_map[indices[:, 0], indices[:, 1]]
+        norm_values = (values - values.min()) / (values.max() - values.min())
+        probabilities = np.where(
+            norm_values > self.density_thres,
+            (norm_values ** self.power) * self.highter_dens,
+            (norm_values ** self.power) * self.lower_dens)
 
-            for y, x in selected_coords:
-                normal = self.parent.terrain.calc_normal_from_heightmap(x, y)
-                z = self.parent.terrain.get_terrain_z(x, y)
-                pos = Point3(x - offset_x, y - offset_y, z)
+        mask = np.random.random(size=len(values)) < probabilities
+        indices = indices[mask]
 
-                mat_data = self.transform_plant(pos, normal)
-                mat_plants.append(mat_data)
+        h, w = heightmap_arr.shape[:2]
+        offset_x = w / 2
+        offset_y = h / 2
+        mat_plants = []
 
-            self.create_model(mat_plants)
+        for y, x in indices:
+            normal = self.parent.terrain.calc_normal_from_heightmap(x, y)
+            z = self.parent.terrain.get_terrain_z(x, y)
+            pos = Point3(x - offset_x, y - offset_y, z)
+
+            mat_data = self.transform_plant(pos, normal)
+            mat_plants.append(mat_data)
+
+        self.create_model(mat_plants)
 
     def create_model(self, matrices, color_scale=None):
         arr_matrices = np.array(matrices, dtype=np.float32)
@@ -584,9 +595,9 @@ class SkyRockPillars(NodePath):
         self.node().set_mass(0)
         self.set_collide_mask(BitMask32.bit(1))
 
-    def generate(self, size=257, height=100, heightmap_path=None, texmap_path=None, debug=False):
-        self.terrain = Terrain(parent=self, height=height)
-        heightmap_img, texmap_img = self.terrain.generate(heightmap_path, texmap_path, size, debug)
+    def generate(self, size=257, grid=3, height=100, heightmap_path=None, texmap_path=None, debug=False):
+        self.terrain = Terrain(parent=self, size=size, grid=grid, height=height)
+        heightmap_img, texmap_img = self.terrain.generate(heightmap_path, texmap_path, debug)
         base.world.attach(self.node())
 
         buildings = Buildings(parent=self)
@@ -610,8 +621,8 @@ class Scene(NodePath):
         heightmap_path = 'terrain/8bit_SimplexNoiseBlending_20261123102857.png'
         texmap_path = 'terrain/8bit_rock_pillars_texmap_20261109094835.png'
         rock_pillars = SkyRockPillars()
-        # rock_pillars.generate(heightmap_path=heightmap_path, texmap_path=texmap_path)
-        rock_pillars.generate()
+        rock_pillars.generate(heightmap_path=heightmap_path, texmap_path=texmap_path)
+        # rock_pillars.generate()
 
         rock_pillars.reparent_to(base.render)
         rock_pillars.set_pos(0, 0, rock_pillars.terrain.height / 2)
